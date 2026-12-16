@@ -1,6 +1,13 @@
 import express from 'express';
+import path from 'path';
+import fs from 'fs';
+import { fileURLToPath } from 'url';
 import pool from '../config/db.js';
 import { authMiddleware } from '../middleware/auth.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const CHAT_UPLOADS_DIR = path.resolve(__dirname, '../../uploads/chat');
 
 const router = express.Router();
 
@@ -21,7 +28,7 @@ async function getConversationForUser(conversationId, userId, onlineUsers) {
   const conv = convRows[0];
 
   const [members] = await pool.query(
-    `SELECT u.id, u.username, u.email, u.avatar_color, cm.role
+    `SELECT u.id, u.username, u.email, u.avatar_color, u.avatar_url, cm.role
      FROM conversation_members cm
      INNER JOIN users u ON u.id = cm.user_id
      WHERE cm.conversation_id = ?
@@ -35,7 +42,7 @@ async function getConversationForUser(conversationId, userId, onlineUsers) {
   }));
 
   const [lastMsgRows] = await pool.query(
-    `SELECT m.id, m.content, m.file_url, m.file_name, m.file_type, m.created_at, u.username AS sender_name
+    `SELECT m.id, m.sender_id, m.content, m.file_url, m.file_name, m.file_type, m.status, m.created_at, u.username AS sender_name
      FROM messages m
      INNER JOIN users u ON u.id = m.sender_id
      WHERE m.conversation_id = ?
@@ -232,8 +239,8 @@ router.get('/:id/messages', authMiddleware, async (req, res) => {
 
     const [rows] = await pool.query(
       `SELECT m.id, m.conversation_id, m.sender_id, m.content,
-              m.file_url, m.file_name, m.file_type, m.file_size, m.created_at,
-              u.username AS sender_name, u.avatar_color AS sender_avatar_color
+              m.file_url, m.file_name, m.file_type, m.file_size, m.status, m.created_at,
+              u.username AS sender_name, u.avatar_color AS sender_avatar_color, u.avatar_url AS sender_avatar_url
        FROM messages m
        INNER JOIN users u ON u.id = m.sender_id
        WHERE m.conversation_id = ?
@@ -246,6 +253,152 @@ router.get('/:id/messages', authMiddleware, async (req, res) => {
   } catch (err) {
     console.error('Fetch messages error:', err);
     return res.status(500).json({ error: 'Failed to fetch messages' });
+  }
+});
+
+/**
+ * DELETE /api/conversations/:id
+ * Deletes a group conversation (only group creator or admin).
+ */
+router.delete('/:id', authMiddleware, async (req, res) => {
+  try {
+    const conversationId = Number(req.params?.id);
+    if (!Number.isInteger(conversationId) || conversationId <= 0) {
+      return res.status(400).json({ error: 'Invalid conversation ID' });
+    }
+
+    const [convRows] = await pool.query(
+      'SELECT id, is_group, created_by FROM conversations WHERE id = ? LIMIT 1',
+      [conversationId]
+    );
+    const conv = convRows?.[0];
+    if (!conv) {
+      return res.status(404).json({ error: 'Conversation not found' });
+    }
+    if (!conv.is_group) {
+      return res.status(400).json({ error: 'Only group conversations can be deleted' });
+    }
+
+    const [memberRows] = await pool.query(
+      'SELECT user_id, role FROM conversation_members WHERE conversation_id = ?',
+      [conversationId]
+    );
+
+    const currentMember = (memberRows ?? []).find((m) => m.user_id === req.user?.id);
+    const isAdmin = conv.created_by === req.user?.id || currentMember?.role === 'admin';
+    if (!isAdmin) {
+      return res.status(403).json({ error: 'Only the group admin can delete this group' });
+    }
+
+    await pool.query('DELETE FROM conversations WHERE id = ?', [conversationId]);
+
+    // Remove the deleted group's uploaded files folder from disk
+    const convUploadDir = path.resolve(CHAT_UPLOADS_DIR, String(conversationId));
+    if (convUploadDir.startsWith(CHAT_UPLOADS_DIR)) {
+      fs.rm(convUploadDir, { recursive: true, force: true }, (rmErr) => {
+        if (rmErr) {
+          console.error('Failed to cleanup group upload folder:', rmErr);
+        }
+      });
+    }
+
+    const io = req.app.get('io');
+    if (io) {
+      for (const m of memberRows ?? []) {
+        io.to(`user:${m.user_id}`).emit('conversation_deleted', { conversationId });
+      }
+    }
+
+    return res.json({ ok: true, deletedId: conversationId });
+  } catch (err) {
+    console.error('Delete group error:', err);
+    return res.status(500).json({ error: 'Failed to delete group' });
+  }
+});
+
+/**
+ * DELETE /api/conversations/:id/messages/:messageId
+ * Deletes a message (and its shared file on disk if present) for both sides.
+ * Allowed for the message sender or a group admin.
+ */
+router.delete('/:id/messages/:messageId', authMiddleware, async (req, res) => {
+  try {
+    const conversationId = Number(req.params?.id);
+    const messageId = Number(req.params?.messageId);
+    if (
+      !Number.isInteger(conversationId) ||
+      conversationId <= 0 ||
+      !Number.isInteger(messageId) ||
+      messageId <= 0
+    ) {
+      return res.status(400).json({ error: 'Invalid conversation or message ID' });
+    }
+
+    const [convRows] = await pool.query(
+      'SELECT id, is_group, created_by FROM conversations WHERE id = ? LIMIT 1',
+      [conversationId]
+    );
+    const conv = convRows?.[0];
+    if (!conv) {
+      return res.status(404).json({ error: 'Conversation not found' });
+    }
+
+    const [memberRows] = await pool.query(
+      'SELECT role FROM conversation_members WHERE conversation_id = ? AND user_id = ? LIMIT 1',
+      [conversationId, req.user?.id]
+    );
+    const member = memberRows?.[0];
+    if (!member) {
+      return res.status(403).json({ error: 'Access denied to this conversation' });
+    }
+
+    const [msgRows] = await pool.query(
+      'SELECT id, sender_id, file_url FROM messages WHERE id = ? AND conversation_id = ? LIMIT 1',
+      [messageId, conversationId]
+    );
+    const msg = msgRows?.[0];
+    if (!msg) {
+      return res.status(404).json({ error: 'Message not found' });
+    }
+
+    const isSender = msg.sender_id === req.user?.id;
+    const isGroupAdmin =
+      Boolean(conv.is_group) &&
+      (conv.created_by === req.user?.id || member.role === 'admin');
+
+    if (!isSender && !isGroupAdmin) {
+      return res.status(403).json({ error: 'You can only delete your own messages' });
+    }
+
+    await pool.query('DELETE FROM messages WHERE id = ? AND conversation_id = ?', [
+      messageId,
+      conversationId,
+    ]);
+
+    if (msg.file_url && msg.file_url.startsWith('/uploads/chat/')) {
+      const relativePath = msg.file_url.replace('/uploads/chat/', '');
+      const filePath = path.resolve(CHAT_UPLOADS_DIR, relativePath);
+      if (filePath.startsWith(CHAT_UPLOADS_DIR)) {
+        fs.unlink(filePath, (unlinkErr) => {
+          if (unlinkErr && unlinkErr.code !== 'ENOENT') {
+            console.error('Failed to delete shared file from disk:', unlinkErr);
+          }
+        });
+      }
+    }
+
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`conversation:${conversationId}`).emit('message_deleted', {
+        conversationId,
+        messageId,
+      });
+    }
+
+    return res.json({ ok: true, conversationId, messageId });
+  } catch (err) {
+    console.error('Delete message error:', err);
+    return res.status(500).json({ error: 'Failed to delete message' });
   }
 });
 

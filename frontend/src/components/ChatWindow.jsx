@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Download,
@@ -7,9 +7,11 @@ import {
   MessageCircle,
   Paperclip,
   Send,
+  Trash2,
   X,
 } from 'lucide-react';
 import Avatar from './Avatar';
+import MessageTicks from './MessageTicks';
 import { apiRequest } from '../lib/api';
 
 function formatBytes(bytes) {
@@ -30,6 +32,8 @@ export default function ChatWindow({
   loadingMessages,
   typingUsers,
   onSendMessage,
+  onDeleteMessage,
+  onDeleteGroup,
   onTyping,
   onStopTyping,
   onBackMobile,
@@ -38,9 +42,12 @@ export default function ChatWindow({
   const [pendingFile, setPendingFile] = useState(null);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState('');
+  const [deleting, setDeleting] = useState(false);
   const messagesEndRef = useRef(null);
   const fileInputRef = useRef(null);
   const typingTimeoutRef = useRef(null);
+  const deleteDialogRef = useRef(null);
+  const deleteTitleId = useId();
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -55,23 +62,51 @@ export default function ChatWindow({
   if (!conversation) {
     return (
       <main className="hidden flex-1 flex-col items-center justify-center bg-[var(--bg-chat)] p-8 text-center md:flex">
-        <div className="mb-5 flex h-20 w-20 items-center justify-center rounded-3xl bg-gradient-to-br from-indigo-500/20 to-violet-500/20 ring-1 ring-indigo-500/30">
-          <MessageCircle className="h-10 w-10 text-indigo-500" />
+        <div className="mb-5 flex h-20 w-20 items-center justify-center rounded-3xl bg-[var(--brand-soft)]">
+          <MessageCircle className="h-10 w-10 text-[var(--brand-text)]" />
         </div>
         <h2 className="text-xl font-bold text-[var(--text-primary)]">Select a conversation</h2>
         <p className="mt-2 max-w-sm text-sm text-[var(--text-secondary)]">
-          Pick an existing chat from the sidebar, click anyone in{' '}
-          <span className="font-medium text-indigo-500">People</span> to start a 1-to-1 chat, or create a new group.
+          Pick a chat from the <span className="font-medium text-[var(--brand-text)]">Messages</span> panel or click any person&apos;s avatar to start a 1-to-1 chat immediately.
         </p>
       </main>
     );
   }
 
+  const members = conversation?.members ?? [];
   const other = !conversation?.is_group
-    ? (conversation?.members ?? []).find((m) => m.id !== currentUser?.id)
+    ? members.find((m) => m.id !== currentUser?.id)
     : null;
   const title = conversation?.is_group ? conversation?.name : other?.username ?? 'Direct Chat';
   const isOnline = !conversation?.is_group && Boolean(other?.is_online);
+  const onlineGroupCount = conversation?.is_group
+    ? members.filter((m) => m.is_online).length
+    : 0;
+  const currentMember = members.find((m) => m.id === currentUser?.id);
+  const canDeleteGroup = Boolean(
+    conversation?.is_group &&
+      (conversation?.created_by === currentUser?.id || currentMember?.role === 'admin')
+  );
+
+  function handleDeleteMsg(messageId) {
+    if (!conversation?.id || !onDeleteMessage) return;
+    setUploadError('');
+    onDeleteMessage(conversation.id, messageId);
+  }
+
+  async function handleConfirmDeleteGroup() {
+    if (!conversation?.id || !onDeleteGroup) return;
+    setDeleting(true);
+    try {
+      await onDeleteGroup(conversation.id);
+      deleteDialogRef.current?.close();
+    } catch (err) {
+      setUploadError(err?.message ?? 'Failed to delete group');
+      deleteDialogRef.current?.close();
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   async function handleFileSelect(e) {
     const file = e.target.files?.[0];
@@ -83,13 +118,13 @@ export default function ChatWindow({
     try {
       const formData = new FormData();
       formData.append('file', file);
-      const uploaded = await apiRequest('/upload', {
+      const uploaded = await apiRequest(`/upload?conversationId=${conversation.id}`, {
         method: 'POST',
         body: formData,
       });
       setPendingFile(uploaded);
     } catch (err) {
-      setUploadError(err.message);
+      setUploadError(err?.message ?? 'File upload failed');
     } finally {
       setUploading(false);
     }
@@ -135,8 +170,8 @@ export default function ChatWindow({
 
   return (
     <main className="flex h-full flex-1 flex-col bg-[var(--bg-chat)]">
-      {/* Header */}
-      <header className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-header)] px-4 py-3 backdrop-blur-md">
+      {/* Chat Header */}
+      <header className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-header)] px-5 py-3.5">
         <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
@@ -147,30 +182,61 @@ export default function ChatWindow({
             <ArrowLeft className="h-5 w-5" />
           </button>
 
-          <Avatar
-            name={title}
-            color={other?.avatar_color}
-            isGroup={conversation.is_group}
-            isOnline={isOnline}
-          />
+          {conversation?.is_group ? (
+            <div className="flex items-center -space-x-2">
+              <Avatar name={title} isGroup size="md" />
+              {members.slice(0, 3).map((m) => (
+                <div key={m.id} className="rounded-full ring-2 ring-[var(--bg-header)]">
+                  <Avatar name={m.username} src={m.avatar_url} color={m.avatar_color} size="sm" />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <Avatar name={title} src={other?.avatar_url} color={other?.avatar_color} isOnline={isOnline} />
+          )}
+
           <div className="min-w-0">
-            <h2 className="truncate text-sm font-semibold text-[var(--text-primary)]">{title}</h2>
-            <p className="truncate text-xs text-[var(--text-secondary)]">
+            <h2 className="truncate text-sm font-bold text-[var(--text-primary)]">{title}</h2>
+            <p className="truncate text-xs font-medium text-emerald-600 dark:text-emerald-400">
               {conversation?.is_group
-                ? `${(conversation?.members ?? []).length} members: ${(conversation?.members ?? []).map((m) => m.username).join(', ')}`
+                ? `+${onlineGroupCount} Online • ${members.length} members`
                 : isOnline
                   ? 'Active now'
                   : 'Offline'}
             </p>
           </div>
         </div>
+
+        <div className="flex items-center gap-1">
+          {canDeleteGroup && (
+            <button
+              type="button"
+              onClick={() => deleteDialogRef.current?.showModal()}
+              title="Delete Group"
+              aria-label="Delete Group"
+              className="rounded-xl p-2 text-[var(--text-secondary)] transition hover:bg-rose-500/15 hover:text-rose-500"
+            >
+              <Trash2 className="h-4 w-4" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onBackMobile}
+            title="Close chat (Esc)"
+            aria-label="Close chat"
+            className="hidden items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] md:inline-flex"
+          >
+            <X className="h-4 w-4" />
+            <span>Esc</span>
+          </button>
+        </div>
       </header>
 
       {/* Messages Feed */}
-      <div className="flex-1 space-y-3 overflow-y-auto px-4 py-5 sm:px-6">
+      <div className="flex-1 space-y-4 overflow-y-auto px-5 py-5 sm:px-7">
         {loadingMessages ? (
           <div className="flex h-full items-center justify-center">
-            <Loader2 className="h-6 w-6 animate-spin text-indigo-500" />
+            <Loader2 className="h-6 w-6 animate-spin text-[var(--brand-primary)]" />
           </div>
         ) : messages.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center text-center">
@@ -179,95 +245,127 @@ export default function ChatWindow({
           </div>
         ) : (
           messages.map((msg) => {
-            const isMine = msg.sender_id === currentUser.id;
+            const isMine = msg.sender_id === currentUser?.id;
             const isImage = msg.file_type?.startsWith('image/');
+            const canDeleteMsg = isMine || canDeleteGroup;
 
             return (
               <div
                 key={msg.id}
-                className={`flex items-end gap-2.5 ${isMine ? 'justify-end' : 'justify-start'}`}
+                className={`group flex items-start gap-2.5 ${isMine ? 'justify-end' : 'justify-start'}`}
               >
                 {!isMine && (
                   <Avatar
                     name={msg.sender_name}
+                    src={msg.sender_avatar_url}
                     color={msg.sender_avatar_color}
                     size="sm"
                   />
                 )}
 
-                <div
-                  className={`max-w-[78%] rounded-2xl px-4 py-2.5 shadow-sm sm:max-w-md ${
-                    isMine
-                      ? 'rounded-br-md bg-[var(--brand-primary)] text-white'
-                      : 'rounded-bl-md border border-[var(--border-subtle)] bg-[var(--bg-incoming)] text-[var(--text-primary)]'
-                  }`}
-                >
-                  {!isMine && conversation.is_group && (
-                    <p className="mb-1 text-[11px] font-semibold text-indigo-500">
-                      {msg.sender_name}
-                    </p>
-                  )}
+                {isMine && canDeleteMsg && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteMsg(msg.id)}
+                    title="Delete for everyone"
+                    aria-label="Delete message"
+                    className="mt-6 rounded-lg p-1.5 text-[var(--text-muted)] opacity-0 transition group-hover:opacity-100 hover:bg-rose-500/15 hover:text-rose-500 focus:opacity-100"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
 
-                  {msg.file_url && (
-                    <div className="mb-1.5">
-                      {isImage ? (
-                        <a href={msg.file_url} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-xl">
-                          <img
-                            src={msg.file_url}
-                            alt={msg.file_name || 'Shared image'}
-                            className="max-h-64 w-full rounded-xl object-cover transition hover:opacity-95"
-                          />
-                        </a>
-                      ) : (
-                        <a
-                          href={msg.file_url}
-                          download={msg.file_name}
-                          target="_blank"
-                          rel="noreferrer"
-                          className={`flex items-center gap-3 rounded-xl px-3 py-2.5 transition ${
-                            isMine
-                              ? 'bg-black/20 hover:bg-black/30'
-                              : 'bg-[var(--bg-file-in)] hover:opacity-90'
-                          }`}
-                        >
-                          <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${isMine ? 'bg-white/15' : 'bg-indigo-500/15 text-indigo-500'}`}>
-                            <FileText className="h-5 w-5" />
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate text-xs font-medium">{msg.file_name}</p>
-                            <p className="text-[11px] opacity-75">{formatBytes(msg.file_size)}</p>
-                          </div>
-                          <Download className="h-4 w-4 shrink-0 opacity-80" />
-                        </a>
-                      )}
-                    </div>
-                  )}
+                <div className={`flex flex-col ${isMine ? 'items-end' : 'items-start'} max-w-[78%] sm:max-w-md`}>
+                  <span className="mb-1 px-1 text-xs font-semibold text-[var(--text-secondary)]">
+                    {isMine ? currentUser?.username : msg.sender_name}
+                  </span>
 
-                  {msg.content && (
-                    <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
-                      {msg.content}
-                    </p>
-                  )}
-
-                  <p
-                    className={`mt-1 text-right text-[10px] ${
-                      isMine ? 'text-indigo-100/80' : 'text-[var(--text-muted)]'
+                  <div
+                    className={`w-full rounded-2xl px-4 py-2.5 shadow-sm ${
+                      isMine
+                        ? 'rounded-tr-sm bg-[var(--bg-outgoing)] text-[var(--text-outgoing)]'
+                        : 'rounded-tl-sm border border-[var(--border-subtle)] bg-[var(--bg-incoming)] text-[var(--text-primary)]'
                     }`}
                   >
-                    {formatMessageTime(msg.created_at)}
-                  </p>
+                    {msg.file_url && (
+                      <div className="mb-1.5">
+                        {isImage ? (
+                          <a href={msg.file_url} target="_blank" rel="noreferrer" className="block overflow-hidden rounded-xl">
+                            <img
+                              src={msg.file_url}
+                              alt={msg.file_name || 'Shared image'}
+                              className="max-h-64 w-full rounded-xl object-cover transition hover:opacity-95"
+                            />
+                          </a>
+                        ) : (
+                          <a
+                            href={msg.file_url}
+                            download={msg.file_name}
+                            target="_blank"
+                            rel="noreferrer"
+                            className={`flex items-center gap-3 rounded-xl px-3 py-2.5 transition ${
+                              isMine
+                                ? 'bg-black/8 hover:bg-black/12'
+                                : 'bg-[var(--bg-file-in)] hover:opacity-90'
+                            }`}
+                          >
+                            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--brand-soft)] text-[var(--brand-text)]">
+                              <FileText className="h-5 w-5" />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate text-xs font-medium">{msg.file_name}</p>
+                              <p className="text-[11px] opacity-75">{formatBytes(msg.file_size)}</p>
+                            </div>
+                            <Download className="h-4 w-4 shrink-0 opacity-80" />
+                          </a>
+                        )}
+                      </div>
+                    )}
+
+                    {msg.content && (
+                      <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
+                        {msg.content}
+                      </p>
+                    )}
+
+                    <div className="mt-1 flex items-center justify-end gap-1 text-[10px]">
+                      <span className="opacity-65">{formatMessageTime(msg.created_at)}</span>
+                      {isMine && <MessageTicks status={msg.status} />}
+                    </div>
+                  </div>
                 </div>
+
+                {!isMine && canDeleteMsg && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteMsg(msg.id)}
+                    title="Delete for everyone"
+                    aria-label="Delete message"
+                    className="mt-6 rounded-lg p-1.5 text-[var(--text-muted)] opacity-0 transition group-hover:opacity-100 hover:bg-rose-500/15 hover:text-rose-500 focus:opacity-100"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
+
+                {isMine && (
+                  <Avatar
+                    name={currentUser?.username}
+                    src={currentUser?.avatar_url}
+                    color={currentUser?.avatar_color}
+                    size="sm"
+                  />
+                )}
               </div>
             );
           })
         )}
 
         {typingUsers.length > 0 && (
-          <div className="flex items-center gap-2 px-1 text-xs text-indigo-500">
+          <div className="flex items-center gap-2 px-1 text-xs text-[var(--text-secondary)]">
             <span className="flex gap-1">
-              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-500 [animation-delay:-0.3s]" />
-              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-500 [animation-delay:-0.15s]" />
-              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-indigo-500" />
+              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--brand-primary)] [animation-delay:-0.3s]" />
+              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--brand-primary)] [animation-delay:-0.15s]" />
+              <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-[var(--brand-primary)]" />
             </span>
             <span>
               {typingUsers.map((u) => u.username).join(', ')}{' '}
@@ -280,7 +378,7 @@ export default function ChatWindow({
       </div>
 
       {/* Composer */}
-      <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-header)] px-4 py-3 backdrop-blur-md">
+      <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-header)] px-5 py-3.5">
         {uploadError && (
           <div role="alert" className="mb-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-500">
             {uploadError}
@@ -288,9 +386,9 @@ export default function ChatWindow({
         )}
 
         {pendingFile && (
-          <div className="mb-2.5 flex items-center justify-between rounded-xl border border-indigo-500/30 bg-[var(--bg-chip)] px-3 py-2">
+          <div className="mb-2.5 flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-chip)] px-3 py-2">
             <div className="flex items-center gap-2.5 min-w-0">
-              <FileText className="h-4 w-4 shrink-0 text-indigo-500" />
+              <FileText className="h-4 w-4 shrink-0 text-[var(--brand-text)]" />
               <span className="truncate text-xs font-medium text-[var(--text-primary)]">
                 {pendingFile.fileName} ({formatBytes(pendingFile.fileSize)})
               </span>
@@ -306,7 +404,10 @@ export default function ChatWindow({
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="flex items-center gap-2.5">
+        <form
+          onSubmit={handleSubmit}
+          className="flex items-center gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 focus-within:border-[var(--brand-primary)] focus-within:ring-2 focus-within:ring-[var(--ring-active)]"
+        >
           <input
             ref={fileInputRef}
             type="file"
@@ -320,29 +421,65 @@ export default function ChatWindow({
             disabled={uploading}
             title="Attach file"
             aria-label="Attach file"
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] transition hover:border-indigo-500/50 hover:text-indigo-500 disabled:opacity-50"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
           >
-            {uploading ? <Loader2 className="h-5 w-5 animate-spin" /> : <Paperclip className="h-5 w-5" />}
+            {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Paperclip className="h-4 w-4" />}
           </button>
 
           <input
             type="text"
             value={text}
             onChange={handleInputChange}
-            placeholder="Write a message..."
-            className="h-11 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-4 text-sm text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none transition focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
+            placeholder="Type Message.."
+            className="h-9 flex-1 bg-transparent px-1 text-sm text-[var(--text-primary)] placeholder-[var(--text-muted)] outline-none"
           />
 
           <button
             type="submit"
             disabled={(!text.trim() && !pendingFile) || uploading}
             aria-label="Send message"
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--brand-primary)] text-white shadow-md transition hover:bg-[var(--brand-primary-hover)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--brand-primary)] text-white shadow-sm transition hover:bg-[var(--brand-primary-hover)] disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Send className="h-4 w-4" />
           </button>
         </form>
       </div>
+
+      {/* Delete Group Confirmation Modal */}
+      <dialog
+        ref={deleteDialogRef}
+        closedby="any"
+        aria-labelledby={deleteTitleId}
+        onClose={() => {
+          if (deleteDialogRef.current) deleteDialogRef.current.returnValue = '';
+        }}
+        className="m-auto w-full max-w-sm rounded-2xl border border-[var(--border-subtle)] p-6 shadow-2xl"
+      >
+        <h1 id={deleteTitleId} className="text-base font-bold text-[var(--text-primary)]">
+          Delete &ldquo;{title}&rdquo;?
+        </h1>
+        <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
+          This will permanently delete this group chat and all its messages for every member.
+        </p>
+        <div className="mt-5 flex items-center justify-end gap-2.5">
+          <button
+            type="button"
+            autoFocus
+            onClick={() => deleteDialogRef.current?.close()}
+            className="rounded-xl px-4 py-2 text-xs font-semibold text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)]"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={deleting}
+            onClick={handleConfirmDeleteGroup}
+            className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-rose-500 disabled:opacity-60"
+          >
+            {deleting ? 'Deleting...' : 'Delete Group'}
+          </button>
+        </div>
+      </dialog>
     </main>
   );
 }

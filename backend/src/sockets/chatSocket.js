@@ -18,14 +18,12 @@ export function registerChatSockets(io, onlineUsers) {
   io.on('connection', async (socket) => {
     const userId = socket.user.id;
 
-    // Track active sockets per user (supports multiple browser tabs)
     if (!onlineUsers.has(userId)) {
       onlineUsers.set(userId, new Set());
       io.emit('user_status', { userId, isOnline: true });
     }
     onlineUsers.get(userId).add(socket.id);
 
-    // Join personal room and all existing conversation rooms
     socket.join(`user:${userId}`);
     try {
       const [rows] = await pool.query(
@@ -34,6 +32,25 @@ export function registerChatSockets(io, onlineUsers) {
       );
       for (const row of rows) {
         socket.join(`conversation:${row.conversation_id}`);
+      }
+
+      // Mark any pending 'sent' messages in this user's conversations as 'delivered'
+      if (rows.length > 0) {
+        const convIds = rows.map((r) => r.conversation_id);
+        const [updateRes] = await pool.query(
+          `UPDATE messages
+           SET status = 'delivered'
+           WHERE conversation_id IN (?) AND sender_id != ? AND status = 'sent'`,
+          [convIds, userId]
+        );
+        if (updateRes.affectedRows > 0) {
+          for (const cid of convIds) {
+            io.to(`conversation:${cid}`).emit('messages_delivered', {
+              conversationId: cid,
+              receiverId: userId,
+            });
+          }
+        }
       }
     } catch (err) {
       console.error('Error joining conversation rooms:', err);
@@ -52,6 +69,34 @@ export function registerChatSockets(io, onlineUsers) {
         }
       } catch (err) {
         console.error('join_conversation error:', err);
+      }
+    });
+
+    socket.on('mark_read', async (payload) => {
+      try {
+        const convId = Number(payload?.conversationId);
+        if (!convId) return;
+
+        const [membership] = await pool.query(
+          'SELECT 1 FROM conversation_members WHERE conversation_id = ? AND user_id = ? LIMIT 1',
+          [convId, userId]
+        );
+        if (membership.length === 0) return;
+
+        const [res] = await pool.query(
+          `UPDATE messages
+           SET status = 'read'
+           WHERE conversation_id = ? AND sender_id != ? AND status != 'read'`,
+          [convId, userId]
+        );
+        if (res.affectedRows > 0) {
+          io.to(`conversation:${convId}`).emit('messages_read', {
+            conversationId: convId,
+            readerId: userId,
+          });
+        }
+      } catch (err) {
+        console.error('mark_read error:', err);
       }
     });
 
@@ -76,19 +121,27 @@ export function registerChatSockets(io, onlineUsers) {
           return callback?.({ error: 'Not a member of this conversation' });
         }
 
-        // Ensure sender is in the room
         socket.join(`conversation:${convId}`);
 
+        const [members] = await pool.query(
+          'SELECT user_id FROM conversation_members WHERE conversation_id = ?',
+          [convId]
+        );
+        const anyRecipientOnline = members.some(
+          (m) => m.user_id !== userId && onlineUsers.has(m.user_id)
+        );
+        const initialStatus = anyRecipientOnline ? 'delivered' : 'sent';
+
         const [result] = await pool.query(
-          `INSERT INTO messages (conversation_id, sender_id, content, file_url, file_name, file_type, file_size)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [convId, userId, content, fileUrl, fileName, fileType, fileSize]
+          `INSERT INTO messages (conversation_id, sender_id, content, file_url, file_name, file_type, file_size, status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [convId, userId, content, fileUrl, fileName, fileType, fileSize, initialStatus]
         );
 
         const [msgRows] = await pool.query(
           `SELECT m.id, m.conversation_id, m.sender_id, m.content,
-                  m.file_url, m.file_name, m.file_type, m.file_size, m.created_at,
-                  u.username AS sender_name, u.avatar_color AS sender_avatar_color
+                  m.file_url, m.file_name, m.file_type, m.file_size, m.status, m.created_at,
+                  u.username AS sender_name, u.avatar_color AS sender_avatar_color, u.avatar_url AS sender_avatar_url
            FROM messages m
            INNER JOIN users u ON u.id = m.sender_id
            WHERE m.id = ?
@@ -98,11 +151,6 @@ export function registerChatSockets(io, onlineUsers) {
 
         const message = msgRows[0];
 
-        // Also make sure any online member who hasn't joined this room yet gets notified
-        const [members] = await pool.query(
-          'SELECT user_id FROM conversation_members WHERE conversation_id = ?',
-          [convId]
-        );
         for (const m of members) {
           if (onlineUsers.has(m.user_id)) {
             io.in(`user:${m.user_id}`).socketsJoin(`conversation:${convId}`);

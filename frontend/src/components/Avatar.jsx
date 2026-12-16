@@ -1,6 +1,20 @@
+import { useEffect, useState } from 'react';
 import { Users } from 'lucide-react';
 
-export default function Avatar({ name, color = '#6366f1', isGroup = false, isOnline = false, size = 'md' }) {
+export default function Avatar({
+  name,
+  src = null,
+  color = '#6366f1',
+  isGroup = false,
+  isOnline = false,
+  size = 'md',
+}) {
+  const [imgError, setImgError] = useState(false);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [src]);
+
   const sizes = {
     sm: 'h-8 w-8 text-xs',
     md: 'h-10 w-10 text-sm',
@@ -20,13 +34,26 @@ export default function Avatar({ name, color = '#6366f1', isGroup = false, isOnl
     .slice(0, 2)
     .toUpperCase();
 
+  const showImage = !isGroup && Boolean(src) && !imgError;
+
   return (
     <div className="relative inline-flex shrink-0">
       <div
-        className={`${sizes[size]} flex items-center justify-center rounded-full font-semibold text-white shadow-sm ring-1 ring-white/10`}
+        className={`${sizes[size]} flex items-center justify-center overflow-hidden rounded-full font-semibold text-white shadow-sm ring-1 ring-white/10`}
         style={{ backgroundColor: isGroup ? '#542e4d' : color }}
       >
-        {isGroup ? <Users className="h-4 w-4" /> : initials}
+        {isGroup ? (
+          <Users className="h-4 w-4" />
+        ) : showImage ? (
+          <img
+            src={src}
+            alt={name || 'User avatar'}
+            onError={() => setImgError(true)}
+            className="h-full w-full object-cover"
+          />
+        ) : (
+          initials
+        )}
       </div>
       {!isGroup && isOnline && (
         <span

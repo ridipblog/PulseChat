@@ -180,7 +180,7 @@ export default function NewGroupDialog({ open, onClose, users, onCreateGroup }) 
                     }`}
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <Avatar name={u.username} color={u.avatar_color} isOnline={u.is_online} size="sm" />
+                      <Avatar name={u.username} src={u.avatar_url} color={u.avatar_color} isOnline={u.is_online} size="sm" />
                       <div className="min-w-0">
                         <p className="truncate text-sm font-medium text-[var(--text-primary)]">{u.username}</p>
                         <p className="truncate text-xs text-[var(--text-secondary)]">{u.email}</p>

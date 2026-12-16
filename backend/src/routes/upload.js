@@ -4,23 +4,37 @@ import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
+import pool from '../config/db.js';
 import { authMiddleware } from '../middleware/auth.js';
 
 const router = express.Router();
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const UPLOADS_DIR = path.resolve(__dirname, '../../uploads');
+const CHAT_UPLOADS_DIR = path.resolve(__dirname, '../../uploads/chat');
 
-if (!fs.existsSync(UPLOADS_DIR)) {
-  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+if (!fs.existsSync(CHAT_UPLOADS_DIR)) {
+  fs.mkdirSync(CHAT_UPLOADS_DIR, { recursive: true });
 }
 
 const MAX_FILE_SIZE_BYTES = Number(process.env.MAX_FILE_SIZE_MB || 20) * 1024 * 1024;
+const BLOCKED_EXTENSIONS = new Set(['.exe', '.bat', '.cmd', '.sh', '.msi', '.vbs', '.ps1']);
 
 const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => {
-    cb(null, UPLOADS_DIR);
+  destination: (req, _file, cb) => {
+    try {
+      const convId = String(req.conversationId ?? '').replace(/[^0-9]/g, '');
+      if (!convId) {
+        return cb(new Error('Valid conversationId is required'));
+      }
+      const convDir = path.join(CHAT_UPLOADS_DIR, convId);
+      fs.mkdir(convDir, { recursive: true }, (dirErr) => {
+        if (dirErr) return cb(dirErr);
+        cb(null, convDir);
+      });
+    } catch (err) {
+      cb(err);
+    }
   },
   filename: (_req, file, cb) => {
     const ext = path.extname(file?.originalname ?? '').toLowerCase();
@@ -28,8 +42,6 @@ const storage = multer.diskStorage({
     cb(null, uniqueName);
   },
 });
-
-const BLOCKED_EXTENSIONS = new Set(['.exe', '.bat', '.cmd', '.sh', '.msi', '.vbs', '.ps1']);
 
 const upload = multer({
   storage,
@@ -43,7 +55,30 @@ const upload = multer({
   },
 });
 
-router.post('/', authMiddleware, (req, res) => {
+async function verifyConversationMember(req, res, next) {
+  try {
+    const conversationId = Number(req.query?.conversationId ?? req.body?.conversationId);
+    if (!Number.isInteger(conversationId) || conversationId <= 0) {
+      return res.status(400).json({ error: 'Valid conversationId is required for file upload' });
+    }
+
+    const [rows] = await pool.query(
+      'SELECT 1 FROM conversation_members WHERE conversation_id = ? AND user_id = ? LIMIT 1',
+      [conversationId, req.user?.id]
+    );
+    if (!rows?.length) {
+      return res.status(403).json({ error: 'Access denied to upload to this conversation' });
+    }
+
+    req.conversationId = conversationId;
+    return next();
+  } catch (err) {
+    console.error('Upload membership check error:', err);
+    return res.status(500).json({ error: 'Failed to verify conversation membership' });
+  }
+}
+
+router.post('/', authMiddleware, verifyConversationMember, (req, res) => {
   upload.single('file')(req, res, (err) => {
     if (err instanceof multer.MulterError) {
       if (err.code === 'LIMIT_FILE_SIZE') {
@@ -61,7 +96,7 @@ router.post('/', authMiddleware, (req, res) => {
     }
 
     return res.status(201).json({
-      fileUrl: `/uploads/${req.file.filename}`,
+      fileUrl: `/uploads/chat/${req.conversationId}/${req.file.filename}`,
       fileName: req.file.originalname,
       fileType: req.file.mimetype,
       fileSize: req.file.size,

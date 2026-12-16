@@ -58,6 +58,7 @@ router.post('/register', async (req, res) => {
       username: cleanUsername,
       email: cleanEmail,
       avatar_color: avatarColor,
+      avatar_url: null,
     };
 
     const token = signToken(user);
@@ -82,7 +83,7 @@ router.post('/login', async (req, res) => {
     }
 
     const [rows] = await pool.query(
-      'SELECT id, username, email, password_hash, avatar_color FROM users WHERE email = ? LIMIT 1',
+      'SELECT id, username, email, password_hash, avatar_color, avatar_url FROM users WHERE email = ? LIMIT 1',
       [cleanEmail]
     );
 
@@ -104,6 +105,7 @@ router.post('/login', async (req, res) => {
       username: userRow.username,
       email: userRow.email,
       avatar_color: userRow.avatar_color,
+      avatar_url: userRow.avatar_url ?? null,
     };
 
     const token = signToken(user);
@@ -117,7 +119,7 @@ router.post('/login', async (req, res) => {
 router.get('/me', authMiddleware, async (req, res) => {
   try {
     const [rows] = await pool.query(
-      'SELECT id, username, email, avatar_color, created_at FROM users WHERE id = ? LIMIT 1',
+      'SELECT id, username, email, avatar_color, avatar_url, created_at FROM users WHERE id = ? LIMIT 1',
       [req.user.id]
     );
     if (rows.length === 0) {

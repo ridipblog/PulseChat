@@ -44,12 +44,25 @@ export async function initDb() {
       email VARCHAR(191) NOT NULL,
       password_hash VARCHAR(255) NOT NULL,
       avatar_color VARCHAR(20) NOT NULL DEFAULT '#6366f1',
+      avatar_url VARCHAR(512) NULL,
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (id),
       UNIQUE KEY uq_users_username (username),
       UNIQUE KEY uq_users_email (email)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+
+  // Auto-migrate existing users table to add avatar_url if missing
+  const [avatarCol] = await pool.query(
+    `SELECT COLUMN_NAME
+     FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'users' AND COLUMN_NAME = 'avatar_url'
+     LIMIT 1`,
+    [DB_NAME]
+  );
+  if (avatarCol.length === 0) {
+    await pool.query('ALTER TABLE users ADD COLUMN avatar_url VARCHAR(512) NULL AFTER avatar_color');
+  }
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS conversations (
@@ -90,6 +103,7 @@ export async function initDb() {
       file_name VARCHAR(255) NULL,
       file_type VARCHAR(120) NULL,
       file_size INT UNSIGNED NULL,
+      status ENUM('sent', 'delivered', 'read') NOT NULL DEFAULT 'sent',
       created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (id),
       KEY idx_messages_conv_created (conversation_id, created_at),
@@ -100,6 +114,20 @@ export async function initDb() {
         FOREIGN KEY (sender_id) REFERENCES users (id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+
+  // Auto-migrate existing messages table to add status if missing
+  const [statusCol] = await pool.query(
+    `SELECT COLUMN_NAME
+     FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'messages' AND COLUMN_NAME = 'status'
+     LIMIT 1`,
+    [DB_NAME]
+  );
+  if (statusCol.length === 0) {
+    await pool.query(
+      "ALTER TABLE messages ADD COLUMN status ENUM('sent', 'delivered', 'read') NOT NULL DEFAULT 'sent' AFTER file_size"
+    );
+  }
 }
 
 export default pool;
