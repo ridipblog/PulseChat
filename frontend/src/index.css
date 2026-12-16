@@ -1,0 +1,89 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  --brand-primary: light-dark(#542e4d, #8b4c7f);
+  --brand-primary-hover: light-dark(#67395f, #a05b93);
+  --brand-soft: light-dark(#f5eff4, rgba(139, 76, 127, 0.2));
+  --brand-text: light-dark(#542e4d, #e9b8df);
+  --bg-app: light-dark(#f3f4f6, #09090b);
+  --bg-surface: light-dark(#ffffff, #111115);
+  --bg-header: light-dark(rgba(255, 255, 255, 0.9), rgba(17, 17, 21, 0.85));
+  --bg-elevated: light-dark(#f4f4f6, #18181d);
+  --bg-chat: light-dark(#f8f8fa, #09090b);
+  --bg-hover: light-dark(#f1f0f5, rgba(255, 255, 255, 0.06));
+  --bg-active: light-dark(#f5eff4, rgba(139, 76, 127, 0.22));
+  --bg-incoming: light-dark(#ffffff, #18181d);
+  --bg-chip: light-dark(#f5eff4, rgba(139, 76, 127, 0.18));
+  --bg-file-in: light-dark(#f1f0f5, #111115);
+  --text-primary: light-dark(#111827, #f8fafc);
+  --text-secondary: light-dark(#4b5563, #a1a1aa);
+  --text-muted: light-dark(#6b7280, #71717a);
+  --border-subtle: light-dark(#e5e7eb, rgba(255, 255, 255, 0.1));
+  --ring-active: light-dark(rgba(84, 46, 77, 0.35), rgba(160, 91, 147, 0.45));
+  --scrollbar-track: light-dark(#e5e7eb, #111115);
+  --scrollbar-thumb: light-dark(#9ca3af, #3f3f46);
+
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  accent-color: #542e4d;
+}
+
+@layer base {
+  body {
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    background-color: var(--bg-app);
+    color: var(--text-primary);
+  }
+}
+
+/* Native <dialog> modal scroll-lock & backdrop per modern web standards */
+dialog:modal {
+  overscroll-behavior: contain;
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  border-color: var(--border-subtle);
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background-color: light-dark(rgba(15, 23, 42, 0.45), rgba(2, 6, 23, 0.75));
+  backdrop-filter: blur(6px);
+}
+
+dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Post-interaction validation highlight for auth field wrappers */
+.auth-field:has(input:user-invalid) {
+  border-color: #ef4444;
+}
+
+.auth-field:has(input:user-valid) {
+  border-color: light-dark(#16a34a, #22c55e);
+}
+
+/* Legacy scrollbar fallback for browsers without scrollbar-color */
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 9999px;
+  }
+}
