@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { FolderOpen, LogOut, Mail, UserCheck, UserPlus, Users } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { acceptP2POffer } from '../lib/p2pTransfer';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
 import NavRail from '../components/NavRail';
@@ -19,6 +20,7 @@ export default function ChatDashboard() {
   const [requests, setRequests] = useState({ incoming: [], outgoing: [] });
   const [activeConvId, setActiveConvId] = useState(null);
   const [messages, setMessages] = useState([]);
+  const [p2pMessagesByConv, setP2pMessagesByConv] = useState({});
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [typingByConv, setTypingByConv] = useState({});
   const [groupModalOpen, setGroupModalOpen] = useState(false);
@@ -198,6 +200,30 @@ export default function ChatDashboard() {
       loadConversations();
     };
 
+    const handleP2PSignal = (payload) => {
+      try {
+        if (payload?.signal?.type !== 'offer') return;
+        acceptP2POffer({
+          socket,
+          fromUserId: payload.fromUserId,
+          fromUsername: payload.fromUsername,
+          conversationId: payload.conversationId,
+          signal: payload.signal,
+          onFileReceived: (p2pMsg) => {
+            setP2pMessagesByConv((prev) => ({
+              ...prev,
+              [p2pMsg.conversation_id]: [...(prev?.[p2pMsg.conversation_id] ?? []), p2pMsg],
+            }));
+          },
+          onError: (err) => {
+            console.error('Incoming P2P error:', err);
+          },
+        });
+      } catch (err) {
+        console.error('handleP2PSignal error:', err);
+      }
+    };
+
     const handleUserAvatarUpdated = (payload) => {
       const userId = payload?.userId;
       const avatarUrl = payload?.avatarUrl;
@@ -259,6 +285,7 @@ export default function ChatDashboard() {
     socket.on('request_accepted', handleRequestsChanged);
     socket.on('request_declined', handleRequestsChanged);
     socket.on('request_cancelled', handleRequestsChanged);
+    socket.on('p2p_signal', handleP2PSignal);
     socket.on('user_status', handleUserStatus);
     socket.on('conversation_created', handleConversationCreated);
     socket.on('conversation_deleted', handleConversationDeleted);
@@ -275,6 +302,7 @@ export default function ChatDashboard() {
       socket.off('request_accepted', handleRequestsChanged);
       socket.off('request_declined', handleRequestsChanged);
       socket.off('request_cancelled', handleRequestsChanged);
+      socket.off('p2p_signal', handleP2PSignal);
       socket.off('user_status', handleUserStatus);
       socket.off('conversation_created', handleConversationCreated);
       socket.off('conversation_deleted', handleConversationDeleted);
@@ -420,6 +448,17 @@ export default function ChatDashboard() {
 
   const activeConversation = (conversations ?? []).find((c) => c.id === activeConvId) ?? null;
   const activeTypingUsers = typingByConv?.[activeConvId] ?? [];
+  const mergedMessages = [
+    ...(messages ?? []),
+    ...(p2pMessagesByConv?.[activeConvId] ?? []),
+  ].sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+
+  function handleAddP2PMessage(conversationId, p2pMsg) {
+    setP2pMessagesByConv((prev) => ({
+      ...prev,
+      [conversationId]: [...(prev?.[conversationId] ?? []), p2pMsg],
+    }));
+  }
 
   return (
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)] lg:flex-row">
@@ -465,10 +504,12 @@ export default function ChatDashboard() {
         <ChatWindow
           conversation={activeConversation}
           currentUser={user}
-          messages={messages}
+          socket={socket}
+          messages={mergedMessages}
           loadingMessages={loadingMessages}
           typingUsers={activeTypingUsers}
           onSendMessage={handleSendMessage}
+          onAddP2PMessage={handleAddP2PMessage}
           onDeleteMessage={requestDeleteMessage}
           onDeleteGroup={handleDeleteGroup}
           onTyping={(id) => socket?.emit('typing', { conversationId: id })}

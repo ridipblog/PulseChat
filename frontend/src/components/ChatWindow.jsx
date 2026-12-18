@@ -7,12 +7,14 @@ import {
   MessageCircle,
   Paperclip,
   Send,
+  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
 import Avatar from './Avatar';
 import MessageTicks from './MessageTicks';
 import { apiRequest } from '../lib/api';
+import { createP2PSender } from '../lib/p2pTransfer';
 
 function formatBytes(bytes) {
   if (!bytes) return '';
@@ -28,10 +30,12 @@ function formatMessageTime(iso) {
 export default function ChatWindow({
   conversation,
   currentUser,
+  socket,
   messages,
   loadingMessages,
   typingUsers,
   onSendMessage,
+  onAddP2PMessage,
   onDeleteMessage,
   onDeleteGroup,
   onTyping,
@@ -41,10 +45,12 @@ export default function ChatWindow({
   const [text, setText] = useState('');
   const [pendingFile, setPendingFile] = useState(null);
   const [uploading, setUploading] = useState(false);
+  const [p2pProgress, setP2pProgress] = useState(null);
   const [uploadError, setUploadError] = useState('');
   const [deleting, setDeleting] = useState(false);
   const messagesEndRef = useRef(null);
   const fileInputRef = useRef(null);
+  const p2pInputRef = useRef(null);
   const typingTimeoutRef = useRef(null);
   const deleteDialogRef = useRef(null);
   const deleteTitleId = useId();
@@ -127,6 +133,67 @@ export default function ChatWindow({
       setUploadError(err?.message ?? 'File upload failed');
     } finally {
       setUploading(false);
+    }
+  }
+
+  function handleP2PFileSelect(e) {
+    try {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+
+      if (!socket || conversation?.is_group || !other?.id) {
+        setUploadError('Private P2P transfer is only available in 1-to-1 chats.');
+        return;
+      }
+      if (!isOnline) {
+        setUploadError(`${other.username} must be online for Private P2P file transfer.`);
+        return;
+      }
+
+      setUploadError('');
+      setP2pProgress(0);
+      const transferId =
+        typeof crypto !== 'undefined' && crypto.randomUUID
+          ? crypto.randomUUID()
+          : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+      createP2PSender({
+        socket,
+        conversationId: conversation.id,
+        targetUserId: other.id,
+        file,
+        transferId,
+        onProgress: (pct) => setP2pProgress(pct),
+        onComplete: () => {
+          setP2pProgress(null);
+          try {
+            const objectUrl = URL.createObjectURL(file);
+            onAddP2PMessage?.(conversation.id, {
+              id: `p2p-${transferId}`,
+              conversation_id: conversation.id,
+              sender_id: currentUser?.id,
+              sender_name: currentUser?.username,
+              content: null,
+              file_url: objectUrl,
+              file_name: file.name,
+              file_type: file.type,
+              file_size: file.size,
+              isP2P: true,
+              created_at: new Date().toISOString(),
+            });
+          } catch (blobErr) {
+            setUploadError(blobErr?.message ?? 'Failed to create local file preview');
+          }
+        },
+        onError: (err) => {
+          setP2pProgress(null);
+          setUploadError(err?.message ?? 'Private P2P transfer failed');
+        },
+      });
+    } catch (err) {
+      setP2pProgress(null);
+      setUploadError(err?.message ?? 'Failed to start Private P2P transfer');
     }
   }
 
@@ -247,7 +314,7 @@ export default function ChatWindow({
           messages.map((msg) => {
             const isMine = msg.sender_id === currentUser?.id;
             const isImage = msg.file_type?.startsWith('image/');
-            const canDeleteMsg = isMine || canDeleteGroup;
+            const canDeleteMsg = !msg.isP2P && (isMine || canDeleteGroup);
 
             return (
               <div
@@ -322,6 +389,13 @@ export default function ChatWindow({
                       </div>
                     )}
 
+                    {msg.isP2P && (
+                      <div className="mb-1.5 inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                        <ShieldCheck className="h-3 w-3" />
+                        Private P2P • Not saved on server
+                      </div>
+                    )}
+
                     {msg.content && (
                       <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
                         {msg.content}
@@ -330,7 +404,7 @@ export default function ChatWindow({
 
                     <div className="mt-1 flex items-center justify-end gap-1 text-[10px]">
                       <span className="opacity-65">{formatMessageTime(msg.created_at)}</span>
-                      {isMine && <MessageTicks status={msg.status} />}
+                      {isMine && !msg.isP2P && <MessageTicks status={msg.status} />}
                     </div>
                   </div>
                 </div>
@@ -404,6 +478,13 @@ export default function ChatWindow({
           </div>
         )}
 
+        {p2pProgress !== null && (
+          <div className="mb-2.5 flex items-center gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+            <ShieldCheck className="h-4 w-4 shrink-0" />
+            <span>Sending Private P2P file... {p2pProgress}%</span>
+          </div>
+        )}
+
         <form
           onSubmit={handleSubmit}
           className="flex items-center gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 focus-within:border-[var(--brand-primary)] focus-within:ring-2 focus-within:ring-[var(--ring-active)]"
@@ -414,17 +495,44 @@ export default function ChatWindow({
             onChange={handleFileSelect}
             className="hidden"
           />
+          <input
+            ref={p2pInputRef}
+            type="file"
+            onChange={handleP2PFileSelect}
+            className="hidden"
+          />
 
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
             disabled={uploading}
-            title="Attach file"
+            title="Attach file (saved in chat history)"
             aria-label="Attach file"
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[var(--text-secondary)] transition hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-50"
           >
             {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Paperclip className="h-4 w-4" />}
           </button>
+
+          {!conversation?.is_group && (
+            <button
+              type="button"
+              onClick={() => p2pInputRef.current?.click()}
+              disabled={p2pProgress !== null}
+              title={
+                isOnline
+                  ? 'Send Private P2P File (direct browser-to-browser, never saved on server)'
+                  : `${other?.username || 'User'} must be online for Private P2P`
+              }
+              aria-label="Send Private P2P File"
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl transition disabled:opacity-50 ${
+                isOnline
+                  ? 'text-emerald-600 hover:bg-emerald-500/15 dark:text-emerald-400'
+                  : 'text-[var(--text-muted)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              <ShieldCheck className="h-4 w-4" />
+            </button>
+          )}
 
           <input
             type="text"

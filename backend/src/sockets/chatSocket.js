@@ -192,6 +192,41 @@ export function registerChatSockets(io, onlineUsers) {
       }
     });
 
+    // Relay WebRTC signaling (offer/answer/ICE candidates) for Private P2P file transfer
+    socket.on('p2p_signal', async (payload, callback) => {
+      try {
+        const targetUserId = Number(payload?.targetUserId);
+        const conversationId = Number(payload?.conversationId);
+        const signal = payload?.signal;
+
+        if (!targetUserId || !conversationId || !signal) {
+          return callback?.({ error: 'Invalid P2P signal payload' });
+        }
+
+        const [rows] = await pool.query(
+          `SELECT COUNT(*) AS cnt
+           FROM conversation_members
+           WHERE conversation_id = ? AND user_id IN (?, ?)`,
+          [conversationId, userId, targetUserId]
+        );
+        if ((rows?.[0]?.cnt ?? 0) < 2) {
+          return callback?.({ error: 'Both users must be members of this conversation' });
+        }
+
+        io.to(`user:${targetUserId}`).emit('p2p_signal', {
+          fromUserId: userId,
+          fromUsername: socket.user?.username ?? 'User',
+          conversationId,
+          signal,
+        });
+
+        callback?.({ ok: true });
+      } catch (err) {
+        console.error('p2p_signal error:', err);
+        callback?.({ error: 'Failed to relay P2P signal' });
+      }
+    });
+
     socket.on('disconnect', () => {
       try {
         const sockets = onlineUsers.get(userId);
