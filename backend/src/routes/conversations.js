@@ -111,6 +111,20 @@ router.post('/', authMiddleware, async (req, res) => {
         return res.status(404).json({ error: 'Target user not found' });
       }
 
+      // Require an accepted chat request before opening a 1-to-1 conversation
+      const [acceptedRows] = await pool.query(
+        `SELECT id FROM chat_requests
+         WHERE status = 'accepted'
+           AND ((sender_id = ? AND receiver_id = ?) OR (sender_id = ? AND receiver_id = ?))
+         LIMIT 1`,
+        [req.user.id, targetId, targetId, req.user.id]
+      );
+      if (!acceptedRows?.length) {
+        return res.status(403).json({
+          error: 'Chat request must be accepted before messaging this user',
+        });
+      }
+
       // Check if a 1-to-1 conversation already exists between these two users
       const [existing] = await pool.query(
         `SELECT c.id

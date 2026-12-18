@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Camera, FolderOpen, Loader2, LogOut, Mail, Moon, Sun, UserCheck, Users } from 'lucide-react';
+import { Camera, FolderOpen, Loader2, LogOut, Mail, Moon, Sun, UserCheck, UserPlus, Users } from 'lucide-react';
 import Avatar from './Avatar';
 import { useTheme } from '../context/ThemeContext';
 import { apiRequest } from '../lib/api';
@@ -8,6 +8,7 @@ const NAV_ITEMS = [
   { id: 'messages', label: 'Messages', icon: Mail },
   { id: 'groups', label: 'Groups', icon: Users },
   { id: 'people', label: 'People', icon: UserCheck },
+  { id: 'requests', label: 'Requests', icon: UserPlus },
   { id: 'files', label: 'Files', icon: FolderOpen },
 ];
 
@@ -17,6 +18,7 @@ export default function NavRail({
   activeSection,
   onSelectSection,
   chatCount,
+  requestCount = 0,
   onAvatarUpdated,
   onLogout,
 }) {
@@ -87,6 +89,11 @@ export default function NavRail({
                   {item.id === 'messages' && chatCount > 0 && (
                     <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-white px-1.5 text-[11px] font-bold text-[#180927]">
                       {chatCount}
+                    </span>
+                  )}
+                  {item.id === 'requests' && requestCount > 0 && (
+                    <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-500 px-1.5 text-[11px] font-bold text-white">
+                      {requestCount}
                     </span>
                   )}
                 </button>

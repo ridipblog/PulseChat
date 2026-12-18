@@ -63,28 +63,52 @@ const uploadAvatar = multer({
  */
 router.get('/', authMiddleware, async (req, res) => {
   try {
+    const userId = req.user?.id;
     const search = String(req.query?.search ?? '').trim();
     const onlineUsers = req.app.get('onlineUsers');
 
     let query = `
-      SELECT id, username, email, avatar_color, avatar_url
-      FROM users
-      WHERE id != ?
+      SELECT u.id, u.username, u.email, u.avatar_color, u.avatar_url,
+             cr.id AS request_id,
+             cr.sender_id AS request_sender_id,
+             cr.status AS raw_request_status
+      FROM users u
+      LEFT JOIN chat_requests cr
+        ON (cr.sender_id = ? AND cr.receiver_id = u.id)
+        OR (cr.sender_id = u.id AND cr.receiver_id = ?)
+      WHERE u.id != ?
     `;
-    const params = [req.user?.id];
+    const params = [userId, userId, userId];
 
     if (search) {
-      query += ' AND (username LIKE ? OR email LIKE ?)';
+      query += ' AND (u.username LIKE ? OR u.email LIKE ?)';
       params.push(`%${search}%`, `%${search}%`);
     }
 
-    query += ' ORDER BY username ASC LIMIT 100';
+    query += ' ORDER BY u.username ASC LIMIT 100';
 
     const [rows] = await pool.query(query, params);
-    const users = (rows ?? []).map((u) => ({
-      ...u,
-      is_online: onlineUsers?.has(u.id) ?? false,
-    }));
+    const users = (rows ?? []).map((u) => {
+      let requestStatus = 'none';
+      if (u.raw_request_status === 'accepted') {
+        requestStatus = 'accepted';
+      } else if (u.raw_request_status === 'pending') {
+        requestStatus = u.request_sender_id === userId ? 'pending_sent' : 'pending_received';
+      } else if (u.raw_request_status === 'declined') {
+        requestStatus = u.request_sender_id === userId ? 'declined_by_them' : 'declined_by_me';
+      }
+
+      return {
+        id: u.id,
+        username: u.username,
+        email: u.email,
+        avatar_color: u.avatar_color,
+        avatar_url: u.avatar_url,
+        is_online: onlineUsers?.has(u.id) ?? false,
+        request_id: u.request_id ?? null,
+        request_status: requestStatus,
+      };
+    });
 
     return res.json({ users });
   } catch (err) {

@@ -128,6 +128,39 @@ export async function initDb() {
       "ALTER TABLE messages ADD COLUMN status ENUM('sent', 'delivered', 'read') NOT NULL DEFAULT 'sent' AFTER file_size"
     );
   }
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS chat_requests (
+      id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+      sender_id INT UNSIGNED NOT NULL,
+      receiver_id INT UNSIGNED NOT NULL,
+      status ENUM('pending', 'accepted', 'declined') NOT NULL DEFAULT 'pending',
+      created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      UNIQUE KEY uq_chat_request_pair (sender_id, receiver_id),
+      KEY idx_cr_receiver_status (receiver_id, status),
+      CONSTRAINT fk_cr_sender
+        FOREIGN KEY (sender_id) REFERENCES users (id) ON DELETE CASCADE,
+      CONSTRAINT fk_cr_receiver
+        FOREIGN KEY (receiver_id) REFERENCES users (id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  // Auto-seed accepted requests for any pre-existing 1-to-1 conversations
+  await pool.query(`
+    INSERT IGNORE INTO chat_requests (sender_id, receiver_id, status)
+    SELECT LEAST(cm1.user_id, cm2.user_id), GREATEST(cm1.user_id, cm2.user_id), 'accepted'
+    FROM conversations c
+    INNER JOIN conversation_members cm1 ON cm1.conversation_id = c.id
+    INNER JOIN conversation_members cm2 ON cm2.conversation_id = c.id AND cm1.user_id < cm2.user_id
+    WHERE c.is_group = 0
+      AND NOT EXISTS (
+        SELECT 1 FROM chat_requests cr
+        WHERE (cr.sender_id = cm1.user_id AND cr.receiver_id = cm2.user_id)
+           OR (cr.sender_id = cm2.user_id AND cr.receiver_id = cm1.user_id)
+      )
+  `);
 }
 
 export default pool;

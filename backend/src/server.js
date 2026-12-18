@@ -12,6 +12,7 @@ import authRoutes from './routes/auth.js';
 import userRoutes from './routes/users.js';
 import conversationRoutes from './routes/conversations.js';
 import uploadRoutes from './routes/upload.js';
+import requestRoutes from './routes/requests.js';
 import { registerChatSockets } from './sockets/chatSocket.js';
 
 dotenv.config();
@@ -45,7 +46,15 @@ app.use(
 );
 app.use(express.json({ limit: '1mb' }));
 
-// Rate limiting on auth endpoints
+// Security headers for all responses
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
+// Rate limiting on auth, upload, and chat request endpoints
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 40,
@@ -54,8 +63,31 @@ const authLimiter = rateLimit({
   message: { error: 'Too many auth requests, please try again later.' },
 });
 
-// Serve uploaded files from VPS disk
-app.use('/uploads', express.static(UPLOADS_DIR));
+const uploadLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many file uploads, please try again later.' },
+});
+
+const requestLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many chat requests, please try again later.' },
+});
+
+// Serve uploaded files from VPS disk with nosniff
+app.use(
+  '/uploads',
+  express.static(UPLOADS_DIR, {
+    setHeaders: (res) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+    },
+  })
+);
 
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok' });
@@ -64,7 +96,8 @@ app.get('/api/health', (_req, res) => {
 app.use('/api/auth', authLimiter, authRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/conversations', conversationRoutes);
-app.use('/api/upload', uploadRoutes);
+app.use('/api/upload', uploadLimiter, uploadRoutes);
+app.use('/api/requests', requestLimiter, requestRoutes);
 
 // Global Express error handler
 app.use((err, _req, res, _next) => {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { FolderOpen, LogOut, Mail, UserCheck, Users } from 'lucide-react';
+import { FolderOpen, LogOut, Mail, UserCheck, UserPlus, Users } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import { useAuth } from '../context/AuthContext';
 import { useSocket } from '../context/SocketContext';
@@ -16,6 +16,7 @@ export default function ChatDashboard() {
   const [activeSection, setActiveSection] = useState('messages');
   const [conversations, setConversations] = useState([]);
   const [users, setUsers] = useState([]);
+  const [requests, setRequests] = useState({ incoming: [], outgoing: [] });
   const [activeConvId, setActiveConvId] = useState(null);
   const [messages, setMessages] = useState([]);
   const [loadingMessages, setLoadingMessages] = useState(false);
@@ -45,10 +46,23 @@ export default function ChatDashboard() {
     }
   }, []);
 
+  const loadRequests = useCallback(async () => {
+    try {
+      const data = await apiRequest('/requests');
+      setRequests({
+        incoming: data?.incoming ?? [],
+        outgoing: data?.outgoing ?? [],
+      });
+    } catch (err) {
+      console.error('Failed to load requests:', err);
+    }
+  }, []);
+
   useEffect(() => {
     loadConversations();
     loadUsers();
-  }, [loadConversations, loadUsers]);
+    loadRequests();
+  }, [loadConversations, loadUsers, loadRequests]);
 
   // Press Escape to return to the "Select a conversation" screen (when no modal dialog is open)
   useEffect(() => {
@@ -178,6 +192,12 @@ export default function ChatDashboard() {
       loadConversations();
     };
 
+    const handleRequestsChanged = () => {
+      loadRequests();
+      loadUsers();
+      loadConversations();
+    };
+
     const handleUserAvatarUpdated = (payload) => {
       const userId = payload?.userId;
       const avatarUrl = payload?.avatarUrl;
@@ -235,6 +255,10 @@ export default function ChatDashboard() {
     socket.on('messages_delivered', handleMessagesDelivered);
     socket.on('messages_read', handleMessagesRead);
     socket.on('message_deleted', handleMessageDeleted);
+    socket.on('request_received', handleRequestsChanged);
+    socket.on('request_accepted', handleRequestsChanged);
+    socket.on('request_declined', handleRequestsChanged);
+    socket.on('request_cancelled', handleRequestsChanged);
     socket.on('user_status', handleUserStatus);
     socket.on('conversation_created', handleConversationCreated);
     socket.on('conversation_deleted', handleConversationDeleted);
@@ -247,6 +271,10 @@ export default function ChatDashboard() {
       socket.off('messages_delivered', handleMessagesDelivered);
       socket.off('messages_read', handleMessagesRead);
       socket.off('message_deleted', handleMessageDeleted);
+      socket.off('request_received', handleRequestsChanged);
+      socket.off('request_accepted', handleRequestsChanged);
+      socket.off('request_declined', handleRequestsChanged);
+      socket.off('request_cancelled', handleRequestsChanged);
       socket.off('user_status', handleUserStatus);
       socket.off('conversation_created', handleConversationCreated);
       socket.off('conversation_deleted', handleConversationDeleted);
@@ -254,7 +282,7 @@ export default function ChatDashboard() {
       socket.off('user_typing', handleUserTyping);
       socket.off('user_stop_typing', handleUserStopTyping);
     };
-  }, [socket, activeConvId, user?.id, loadConversations, updateUser]);
+  }, [socket, activeConvId, user?.id, loadConversations, loadRequests, loadUsers, updateUser]);
 
   async function handleSelectUser(targetUserId) {
     try {
@@ -269,6 +297,48 @@ export default function ChatDashboard() {
       }
     } catch (err) {
       console.error('Failed to open 1-to-1 chat:', err);
+    }
+  }
+
+  async function handleSendRequest(targetUserId) {
+    try {
+      await apiRequest('/requests', {
+        method: 'POST',
+        body: JSON.stringify({ targetUserId }),
+      });
+      await Promise.all([loadRequests(), loadUsers()]);
+    } catch (err) {
+      console.error('Send request error:', err);
+      throw err;
+    }
+  }
+
+  async function handleRespondRequest(requestId, action) {
+    try {
+      const data = await apiRequest(`/requests/${requestId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ action }),
+      });
+      await Promise.all([loadRequests(), loadUsers(), loadConversations()]);
+      if (action === 'accept' && data?.conversationId) {
+        setActiveConvId(data.conversationId);
+        setActiveSection('messages');
+      }
+    } catch (err) {
+      console.error('Respond request error:', err);
+      throw err;
+    }
+  }
+
+  async function handleCancelRequest(requestId) {
+    try {
+      await apiRequest(`/requests/${requestId}`, {
+        method: 'DELETE',
+      });
+      await Promise.all([loadRequests(), loadUsers()]);
+    } catch (err) {
+      console.error('Cancel request error:', err);
+      throw err;
     }
   }
 
@@ -361,6 +431,7 @@ export default function ChatDashboard() {
           activeSection={activeSection}
           onSelectSection={setActiveSection}
           chatCount={conversations.length}
+          requestCount={requests.incoming.length}
           onAvatarUpdated={(avatarUrl) => updateUser({ avatar_url: avatarUrl })}
           onLogout={logout}
         />
@@ -413,11 +484,15 @@ export default function ChatDashboard() {
           currentUser={user}
           conversations={conversations}
           users={users}
+          requests={requests}
           activeMessages={messages}
           activeConversationId={activeConvId}
           typingByConv={typingByConv}
           onSelectConversation={setActiveConvId}
           onSelectUser={handleSelectUser}
+          onSendRequest={handleSendRequest}
+          onRespondRequest={handleRespondRequest}
+          onCancelRequest={handleCancelRequest}
           onOpenNewGroup={() => setGroupModalOpen(true)}
           onDeleteFileMessage={requestDeleteMessage}
         />
@@ -427,12 +502,13 @@ export default function ChatDashboard() {
       {!activeConvId && (
         <nav
           aria-label="Mobile navigation"
-          className="grid grid-cols-4 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1.5 lg:hidden"
+          className="grid grid-cols-5 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1.5 lg:hidden"
         >
           {[
             { id: 'messages', label: 'Messages', icon: Mail },
             { id: 'groups', label: 'Groups', icon: Users },
             { id: 'people', label: 'People', icon: UserCheck },
+            { id: 'requests', label: 'Requests', icon: UserPlus, badge: requests.incoming.length },
             { id: 'files', label: 'Files', icon: FolderOpen },
           ].map((item) => {
             const Icon = item.icon;
@@ -442,11 +518,14 @@ export default function ChatDashboard() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveSection(item.id)}
-                className={`flex flex-col items-center gap-0.5 py-1 text-[11px] font-medium ${
+                className={`relative flex flex-col items-center gap-0.5 py-1 text-[11px] font-medium ${
                   active ? 'text-[var(--brand-text)]' : 'text-[var(--text-muted)]'
                 }`}
               >
                 <Icon className="h-4 w-4" />
+                {item.badge > 0 && (
+                  <span className="absolute right-3 top-0.5 h-2 w-2 rounded-full bg-rose-500" />
+                )}
                 {item.label}
               </button>
             );

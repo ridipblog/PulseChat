@@ -1,6 +1,18 @@
 import jwt from 'jsonwebtoken';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'dev_super_secret_jwt_key_change_in_prod';
+const FALLBACK_DEV_SECRET = 'dev_super_secret_jwt_key_change_in_prod';
+const envSecret = process.env.JWT_SECRET;
+
+if (
+  process.env.NODE_ENV === 'production' &&
+  (!envSecret || envSecret.length < 32 || envSecret.includes('change_'))
+) {
+  throw new Error(
+    'FATAL: JWT_SECRET must be set to a strong random string (at least 32 characters) in production.'
+  );
+}
+
+const JWT_SECRET = envSecret || FALLBACK_DEV_SECRET;
 
 export function signToken(user) {
   return jwt.sign(

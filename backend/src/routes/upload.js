@@ -18,7 +18,11 @@ if (!fs.existsSync(CHAT_UPLOADS_DIR)) {
 }
 
 const MAX_FILE_SIZE_BYTES = Number(process.env.MAX_FILE_SIZE_MB || 20) * 1024 * 1024;
-const BLOCKED_EXTENSIONS = new Set(['.exe', '.bat', '.cmd', '.sh', '.msi', '.vbs', '.ps1']);
+const BLOCKED_EXTENSIONS = new Set([
+  '.exe', '.bat', '.cmd', '.sh', '.msi', '.vbs', '.ps1',
+  '.html', '.htm', '.xhtml', '.svg', '.js', '.mjs', '.cjs',
+  '.php', '.jsp', '.asp', '.aspx',
+]);
 
 const storage = multer.diskStorage({
   destination: (req, _file, cb) => {
